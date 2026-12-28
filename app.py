@@ -9,7 +9,7 @@ def apply_discount(price, percent):
     """Return the price after taking off a percentage.."""
     if percent < 0 or percent > 100:
         raise ValueError("percent must be between 0 and 100")
-    return round(price + (price * percent / 100), 2)
+    return round(price - (price * percent / 100), 2)
 
 
 @app.get("/health")
