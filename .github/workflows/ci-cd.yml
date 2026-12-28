@@ -1,0 +1,91 @@
+name: QuickCart CI/CD
+
+# 1. EVENT TRIGGERS: when does this pipeline run?
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "30 20 * * *"        # 20:30 UTC = 2:00 AM IST, every night
+  workflow_dispatch:             # adds a "Run workflow" button
+    inputs:
+      environment:
+        description: Where to deploy?
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions:
+  contents: read
+
+jobs:
+  # 2. MATRIX: one job definition, three parallel jobs
+  test:
+    name: Test (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false           # one failure does not cancel the others
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -v
+
+  # 3. NEEDS + CONDITIONAL: only after ALL tests pass, never on the nightly run
+  build:
+    name: Build package
+    needs: test
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: tar -czf quickcart.tar.gz app.py requirements.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quickcart-${{ github.sha }}
+          path: quickcart.tar.gz
+
+  # 4. CONDITIONAL + EXPRESSION: only from main, never from a pull request
+  deploy:
+    name: Deploy to ${{ inputs.environment || 'staging' }}
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      APP_ENV: ${{ inputs.environment || 'staging' }}
+      APP_VERSION: ${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: quickcart-${{ github.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Production warning
+        if: env.APP_ENV == 'production'
+        run: echo "::warning::PRODUCTION deployment started by $GITHUB_ACTOR"
+
+      # Simulated deployment: the runner plays the role of the server
+      - name: Deploy and start the app
+        run: |
+          tar -xzf quickcart.tar.gz
+          pip install -r requirements.txt
+          nohup python app.py > app.log 2>&1 &
+
+      - name: Smoke test
+        run: curl --fail --silent --retry 10 --retry-delay 1 --retry-connrefused http://localhost:5000/health
+
+  # 5. STATUS FUNCTION: runs only when something above failed
+  alert:
+    name: Alert the team
+    needs: [test, build, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::error::Pipeline failed on ${{ github.event_name }}. Tests were ${{ needs.test.result }}."
